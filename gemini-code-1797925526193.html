@@ -1,0 +1,1139 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>WhereAmI — Street View Location Detective</title>
+
+  <!-- daisyUI 5 + Tailwind CSS v4 CDN -->
+  <link href="https://cdn.jsdelivr.net/npm/daisyui@5.8.3/daisyui.css" rel="stylesheet" type="text/css" />
+  <link href="https://cdn.jsdelivr.net/npm/daisyui@5.8.3/themes.css" rel="stylesheet" type="text/css" />
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+
+  <!-- MapillaryJS 4.1.2 CDN -->
+  <link href="https://cdn.jsdelivr.net/npm/mapillary-js@4.1.2/dist/mapillary.min.css" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/mapillary-js@4.1.2/dist/mapillary.min.js"></script>
+
+  <!-- Leaflet 1.9.4 CDN -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <!-- PeerJS 1.5.5 CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
+
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      background-color: #0b1120;
+      touch-action: manipulation;
+    }
+    #mly-viewer {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100dvh;
+      z-index: 1;
+    }
+    .safe-top { top: max(0.5rem, env(safe-area-inset-top)); }
+    .safe-bottom { bottom: max(0.5rem, env(safe-area-inset-bottom)); }
+
+    #guess-map-card {
+      transition: width 0.22s ease, height 0.22s ease;
+      width: 210px;
+      height: 185px;
+    }
+    @media (min-width: 640px) {
+      #guess-map-card {
+        width: 310px;
+        height: 245px;
+      }
+    }
+    #guess-map-card.expanded {
+      width: min(95vw, 640px);
+      height: min(62dvh, 480px);
+    }
+    .leaflet-container {
+      font-family: inherit;
+      background: #111827;
+    }
+    .hud-hidden #guess-map-card,
+    .hud-hidden #status-banner,
+    .hud-hidden #bottom-left-tools {
+      opacity: 0;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body class="text-base-content select-none">
+
+  <!-- Fullscreen 360 Street View -->
+  <div id="mly-viewer"></div>
+
+  <!-- SYNC / WAITING OVERLAY (Prevents entering map blind to multiplayer state) -->
+  <div id="sync-overlay" class="fixed inset-0 z-40 hidden bg-base-300/90 backdrop-blur-md flex-col items-center justify-center p-6 text-center">
+    <span class="loading loading-ring loading-lg text-info mb-3"></span>
+    <h2 id="sync-title" class="text-xl sm:text-2xl font-black">Preparing Round 1...</h2>
+    <p id="sync-subtitle" class="text-sm opacity-80 mt-1 max-w-md">
+      Syncing street imagery with all connected players. Please wait...
+    </p>
+  </div>
+
+  <!-- TOP HUD NAVBAR -->
+  <header id="hud-top" class="fixed safe-top left-2 right-2 sm:left-3 sm:right-3 z-20 hidden">
+    <div class="navbar bg-base-100/95 backdrop-blur-md rounded-2xl shadow-xl border border-base-300 px-2.5 sm:px-4 min-h-12 gap-1.5">
+      <div class="navbar-start gap-1.5 min-w-0">
+        <span class="text-sm sm:text-lg font-black tracking-tight shrink-0">
+          Where<span class="text-info">AmI</span>
+        </span>
+        <span id="hud-round" class="badge badge-info badge-xs sm:badge-sm font-bold">R 1/5</span>
+        <span id="hud-diff-badge" class="badge badge-outline badge-xs hidden md:inline-flex">MEDIUM</span>
+      </div>
+
+      <div class="navbar-center gap-1.5 sm:gap-3">
+        <div class="flex items-center gap-1.5 bg-base-200 px-2.5 py-1 rounded-xl border border-base-300">
+          <span class="text-[10px] uppercase opacity-70 hidden sm:inline">Time</span>
+          <span id="hud-timer" class="font-mono text-sm sm:text-lg font-bold text-warning">01:30</span>
+        </div>
+        <div class="flex items-center gap-1.5 bg-base-200 px-2.5 py-1 rounded-xl border border-base-300">
+          <span class="text-[10px] uppercase opacity-70 hidden sm:inline">Score</span>
+          <span id="hud-score" class="font-mono text-xs sm:text-sm font-bold text-success">0</span>
+        </div>
+      </div>
+
+      <div class="navbar-end gap-1">
+        <button onclick="returnToSpawn()" class="btn btn-xs btn-ghost px-2" title="Return to starting spot">
+          Start
+        </button>
+        <button onclick="toggleHudVisibility()" id="btn-hide-hud" class="btn btn-xs btn-ghost px-2">
+          Eye
+        </button>
+        <button onclick="resetToLobby()" class="btn btn-xs btn-ghost text-error px-2">
+          Exit
+        </button>
+      </div>
+    </div>
+
+    <!-- Live Multiplayer & Clue Status Banner -->
+    <div id="status-banner" class="mt-1.5 mx-auto max-w-xl transition-opacity">
+      <div id="status-alert-box" class="alert bg-base-100/95 backdrop-blur-md border border-info/40 shadow-lg py-1.5 px-3 text-xs sm:text-sm">
+        <span id="status-tag" class="badge badge-info badge-xs shrink-0 font-bold">CLUE</span>
+        <span id="status-text" class="font-medium leading-snug">Look around, read street signs, and pin where you are on the map.</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- BOTTOM-LEFT EASY HINT / PLAYER STATUS -->
+  <div id="bottom-left-tools" class="fixed safe-bottom left-2 sm:left-4 z-20 hidden flex-col gap-1.5 max-w-[calc(100vw-14rem)] sm:max-w-xs transition-opacity">
+    <button id="btn-region-hint" onclick="revealRegionHint()" class="btn btn-warning btn-outline bg-base-100/90 btn-xs sm:btn-sm min-h-10 shadow-lg hidden">
+      Region Hint (-500 pts)
+    </button>
+    <div id="multiplayer-live-pill" class="hidden bg-base-100/90 backdrop-blur border border-base-300 rounded-xl px-2.5 py-1.5 text-[11px] shadow">
+      <div class="font-bold uppercase opacity-60 mb-0.5">Players</div>
+      <div id="multiplayer-live-list" class="space-y-0.5"></div>
+    </div>
+  </div>
+
+  <!-- BOTTOM-RIGHT EXPANDABLE GUESS MAP -->
+  <div id="guess-map-card" class="fixed safe-bottom right-2 sm:right-4 z-20 hidden card bg-base-100/95 backdrop-blur shadow-2xl border border-base-300 overflow-hidden transition-opacity">
+    <div class="flex items-center justify-between gap-1 px-2 py-1 bg-base-200 border-b border-base-300 text-[11px]">
+      <span class="font-semibold opacity-80 truncate">Tap to pin</span>
+      <div class="flex items-center gap-1">
+        <button onclick="toggleMapExpand()" id="btn-expand-map" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5">
+          Expand
+        </button>
+        <button onclick="toggleMapCollapse()" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5">
+          Hide
+        </button>
+      </div>
+    </div>
+    <div id="guess-map" class="w-full flex-1"></div>
+    <div class="p-1.5 bg-base-200 border-t border-base-300">
+      <button id="btn-lock-guess" onclick="lockPlayerGuess()" class="btn btn-success btn-xs sm:btn-sm w-full min-h-9 font-bold" disabled>
+        Place Pin on Map First
+      </button>
+    </div>
+  </div>
+
+  <!-- REOPEN MAP PILL (Mobile) -->
+  <button id="btn-reopen-map" onclick="toggleMapCollapse()" class="fixed safe-bottom right-2 z-20 hidden btn btn-sm btn-info border border-base-300 shadow-xl min-h-11">
+    Open Map
+  </button>
+
+  <!-- LOBBY MODAL -->
+  <dialog id="lobby-modal" class="modal modal-open bg-base-300/85 backdrop-blur-sm">
+    <div class="modal-box max-w-2xl w-[96vw] max-h-[92dvh] overflow-y-auto bg-base-100 border border-base-300 shadow-2xl p-4 sm:p-6">
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-base-300">
+        <div>
+          <h1 class="text-2xl font-black tracking-tight">
+            Where<span class="text-info">AmI</span>
+          </h1>
+          <p class="text-xs opacity-70">Dropped blind anywhere on Earth. Read the signs and pin your location.</p>
+        </div>
+        <div class="badge badge-outline badge-info badge-sm">1–3 Players • 5 Rounds</div>
+      </div>
+
+      <!-- Player Name & Mapillary Token -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-3">
+        <div class="bg-base-200/70 p-2.5 rounded-xl border border-base-300">
+          <label class="text-[11px] font-bold uppercase opacity-75 block mb-1">Your Nickname</label>
+          <input id="input-nickname" type="text" maxlength="16" placeholder="Explorer"
+                 class="input input-bordered input-sm min-h-10 w-full text-xs" />
+        </div>
+        <div class="bg-base-200/70 p-2.5 rounded-xl border border-base-300">
+          <div class="flex items-center justify-between mb-1">
+            <label class="text-[11px] font-bold uppercase opacity-75">Mapillary Token</label>
+            <a href="https://www.mapillary.com/dashboard/developers" target="_blank" rel="noopener" class="link link-info text-[11px]">
+              Free token &rarr;
+            </a>
+          </div>
+          <input id="input-token" type="password" placeholder="MLY|... (saved locally)"
+                 class="input input-bordered input-sm min-h-10 w-full font-mono text-xs" />
+        </div>
+      </div>
+
+      <!-- Mode Tabs -->
+      <div role="tablist" class="tabs tabs-boxed mt-3 bg-base-200">
+        <button role="tab" id="tab-solo" onclick="switchTab('solo')" class="tab tab-active font-semibold text-xs sm:text-sm">Solo (1P)</button>
+        <button role="tab" id="tab-host" onclick="switchTab('host')" class="tab font-semibold text-xs sm:text-sm">Host Room (2–3P)</button>
+        <button role="tab" id="tab-join" onclick="switchTab('join')" class="tab font-semibold text-xs sm:text-sm">Join Room</button>
+      </div>
+
+      <!-- Host / Solo Settings -->
+      <div id="panel-settings" class="mt-3 space-y-3">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <!-- Scope -->
+          <div class="bg-base-200/70 p-3 rounded-xl border border-base-300">
+            <label class="text-xs font-bold uppercase opacity-75 block mb-1">Map Scope</label>
+            <select id="select-scope" onchange="onScopeChange()" class="select select-bordered select-sm min-h-10 w-full">
+              <option value="world">World Tour (40+ Global Cities)</option>
+              <option value="city">Single City Focus (~6 km area)</option>
+            </select>
+          </div>
+
+          <!-- Difficulty & Time -->
+          <div class="bg-base-200/70 p-3 rounded-xl border border-base-300">
+            <label class="text-xs font-bold uppercase opacity-75 block mb-1">Difficulty &amp; Timer</label>
+            <select id="select-difficulty" class="select select-bordered select-sm min-h-10 w-full">
+              <option value="easy">Easy — 3:00 • Walk + Region Hint</option>
+              <option value="medium" selected>Medium — 1:30 • Walk • No Hints</option>
+              <option value="hard">Hard — 0:45 • No-Move (360° Look Only)</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- City Picker (Only shown when Single City Focus is chosen) -->
+        <div id="city-picker-box" class="hidden bg-base-200/70 p-3 rounded-xl border border-base-300">
+          <div class="flex items-center justify-between mb-1.5">
+            <span class="text-xs font-bold uppercase opacity-75">Tap City Center on Map:</span>
+            <span id="selected-city-label" class="text-xs text-info font-semibold">Yerevan, Armenia</span>
+          </div>
+          <div id="lobby-city-map" class="w-full h-40 rounded-lg border border-base-300 overflow-hidden"></div>
+        </div>
+      </div>
+
+      <!-- Host Multiplayer Lobby Box -->
+      <div id="panel-host-lobby" class="mt-3 hidden bg-base-200/80 p-3.5 rounded-xl border border-info/40">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="text-[11px] uppercase opacity-70">Share Room Code</div>
+            <div class="flex items-center gap-2">
+              <span id="host-room-code" class="font-mono text-xl font-black text-info">------</span>
+              <button onclick="copyRoomCode()" class="btn btn-xs btn-outline">Copy</button>
+            </div>
+          </div>
+          <div class="text-right">
+            <div class="text-[11px] uppercase opacity-70">Lobby Status</div>
+            <div id="host-status-badge" class="text-xs font-bold text-warning">Waiting for friends to join...</div>
+          </div>
+        </div>
+        <div class="mt-2 pt-2 border-t border-base-300">
+          <div class="text-[11px] uppercase opacity-65 mb-1">Connected Players (Max 3):</div>
+          <ul id="host-player-list" class="text-xs space-y-1 font-medium"></ul>
+        </div>
+      </div>
+
+      <!-- Join Multiplayer Box -->
+      <div id="panel-join-lobby" class="mt-3 hidden bg-base-200/80 p-3.5 rounded-xl border border-info/40">
+        <label class="text-xs font-bold uppercase opacity-75 block mb-1">Enter Host Room Code</label>
+        <div class="flex gap-2">
+          <input id="input-join-code" type="text" maxlength="8" placeholder="e.g. K9P4M2"
+                 class="input input-bordered min-h-11 font-mono uppercase tracking-widest w-full" />
+          <button id="btn-join-connect" onclick="joinRoom()" class="btn btn-info min-h-11">Join</button>
+        </div>
+        <div id="join-lobby-status" class="mt-2.5 text-xs font-medium text-info">
+          Enter the 6-character code shared by the room host.
+        </div>
+      </div>
+
+      <!-- Alert -->
+      <div id="lobby-error" class="alert alert-error mt-3 py-2 text-xs hidden">
+        <span id="lobby-error-text">Error</span>
+      </div>
+
+      <!-- Primary Launch Button -->
+      <div class="modal-action mt-4">
+        <button id="btn-launch" onclick="initiateGame()" class="btn btn-info w-full font-bold min-h-12">
+          Start Solo Game (5 Rounds)
+        </button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- ROUND / FINAL SUMMARY MODAL -->
+  <dialog id="round-modal" class="modal bg-base-300/85 backdrop-blur-sm">
+    <div class="modal-box max-w-xl w-[95vw] bg-base-100 border border-base-300 p-4 sm:p-6">
+      <div class="flex items-center justify-between">
+        <h2 id="round-modal-title" class="text-xl font-black text-info">Round 1 Results</h2>
+        <span id="round-location-name" class="badge badge-outline badge-sm">Location</span>
+      </div>
+
+      <!-- Mini Results Map showing true spot vs player guesses -->
+      <div id="result-map" class="w-full h-48 sm:h-56 rounded-xl border border-base-300 my-3 overflow-hidden"></div>
+
+      <!-- Player Standings Table -->
+      <div id="round-standings" class="space-y-1.5 text-xs sm:text-sm"></div>
+
+      <div class="modal-action mt-4">
+        <button id="btn-next-round" onclick="handleNextRoundClick()" class="btn btn-info w-full min-h-11 font-bold">
+          Next Round &rarr;
+        </button>
+      </div>
+    </div>
+  </dialog>
+
+  <script>
+    // ==========================================
+    // 1. CURATED HIGH-COVERAGE WORLD CITIES
+    // ==========================================
+    const WORLD_HUBS = [
+      { name: "Yerevan, Armenia", lat: 40.1792, lng: 44.4991 },
+      { name: "Paris, France", lat: 48.8566, lng: 2.3522 },
+      { name: "Tokyo, Japan", lat: 35.6762, lng: 139.6503 },
+      { name: "Berlin, Germany", lat: 52.5200, lng: 13.4050 },
+      { name: "Vienna, Austria", lat: 48.2082, lng: 16.3738 },
+      { name: "Rome, Italy", lat: 41.9028, lng: 12.4964 },
+      { name: "Madrid, Spain", lat: 40.4168, lng: -3.7038 },
+      { name: "London, UK", lat: 51.5074, lng: -0.1278 },
+      { name: "Prague, Czechia", lat: 50.0755, lng: 14.4378 },
+      { name: "Warsaw, Poland", lat: 52.2297, lng: 21.0122 },
+      { name: "Stockholm, Sweden", lat: 59.3293, lng: 18.0686 },
+      { name: "Oslo, Norway", lat: 59.9139, lng: 10.7522 },
+      { name: "Helsinki, Finland", lat: 60.1699, lng: 24.9384 },
+      { name: "Amsterdam, Netherlands", lat: 52.3676, lng: 4.9041 },
+      { name: "Zurich, Switzerland", lat: 47.3769, lng: 8.5417 },
+      { name: "Lisbon, Portugal", lat: 38.7223, lng: -9.1393 },
+      { name: "Athens, Greece", lat: 37.9838, lng: 23.7275 },
+      { name: "Tbilisi, Georgia", lat: 41.7151, lng: 44.8271 },
+      { name: "Seoul, South Korea", lat: 37.5665, lng: 126.9780 },
+      { name: "Taipei, Taiwan", lat: 25.0330, lng: 121.5654 },
+      { name: "Singapore", lat: 1.3521, lng: 103.8198 },
+      { name: "Bangkok, Thailand", lat: 13.7563, lng: 100.5018 },
+      { name: "Sydney, Australia", lat: -33.8688, lng: 151.2093 },
+      { name: "Melbourne, Australia", lat: -37.8136, lng: 144.9631 },
+      { name: "Auckland, New Zealand", lat: -36.8485, lng: 174.7633 },
+      { name: "Toronto, Canada", lat: 43.6532, lng: -79.3832 },
+      { name: "Montreal, Canada", lat: 45.5017, lng: -73.5673 },
+      { name: "New York City, USA", lat: 40.7580, lng: -73.9855 },
+      { name: "Chicago, USA", lat: 41.8781, lng: -87.6298 },
+      { name: "San Francisco, USA", lat: 37.7749, lng: -122.4194 },
+      { name: "Mexico City, Mexico", lat: 19.4326, lng: -99.1332 },
+      { name: "Buenos Aires, Argentina", lat: -34.6037, lng: -58.3816 },
+      { name: "Santiago, Chile", lat: -33.4489, lng: -70.6693 },
+      { name: "Bogota, Colombia", lat: 4.7110, lng: -74.0721 },
+      { name: "Sao Paulo, Brazil", lat: -23.5505, lng: -46.6333 },
+      { name: "Cape Town, South Africa", lat: -33.9249, lng: 18.4241 },
+      { name: "Reykjavik, Iceland", lat: 64.1466, lng: -21.9426 },
+      { name: "Dublin, Ireland", lat: 53.3498, lng: -6.2603 },
+      { name: "Budapest, Hungary", lat: 47.4979, lng: 19.0402 },
+      { name: "Bucharest, Romania", lat: 44.4268, lng: 26.1025 }
+    ];
+
+    const DIFFICULTY_CFG = {
+      easy: { label: "EASY", seconds: 180, allowMove: true, allowHint: true },
+      medium: { label: "MEDIUM", seconds: 90, allowMove: true, allowHint: false },
+      hard: { label: "NO-MOVE", seconds: 45, allowMove: false, allowHint: false }
+    };
+
+    const PLAYER_COLORS = ["#38bdf8", "#f472b6", "#facc15"];
+
+    // ==========================================
+    // 2. GAME STATE
+    // ==========================================
+    const state = {
+      token: localStorage.getItem("whereami_mly_token") || "",
+      nickname: localStorage.getItem("whereami_nickname") || `Player-${Math.floor(100 + Math.random() * 899)}`,
+      mode: "solo", // "solo" | "host" | "join"
+      scope: "world", // "world" | "city"
+      difficulty: "medium",
+      cityCenter: { lat: 40.1792, lng: 44.4991, name: "Yerevan, Armenia" },
+      totalRounds: 5,
+      currentRound: 1,
+      roundsData: [], // [{ id, lat, lng, label }]
+      viewer: null,
+      guessMap: null,
+      lobbyCityMap: null,
+      lobbyCityMarker: null,
+      resultMap: null,
+      guessMarker: null,
+      guessLatLng: null,
+      hasLockedThisRound: false,
+      hintUsedThisRound: false,
+      timeLeft: 90,
+      timerInterval: null,
+      hurryTriggered: false,
+      mapExpanded: false,
+      mapHidden: false,
+      hudHidden: false,
+
+      // Multiplayer (PeerJS)
+      peer: null,
+      myPeerId: "local",
+      roomCode: "",
+      players: {}, // peerId -> { id, name, score, color, readyForRound, lockedGuess }
+      connections: [], // Host -> client DataConnections
+      hostConn: null     // Client -> host DataConnection
+    };
+
+    // ==========================================
+    // 3. INITIALIZATION
+    // ==========================================
+    window.addEventListener("DOMContentLoaded", () => {
+      const tokenEl = document.getElementById("input-token");
+      const nickEl = document.getElementById("input-nickname");
+      if (state.token) tokenEl.value = state.token;
+      nickEl.value = state.nickname;
+
+      tokenEl.addEventListener("input", (e) => {
+        state.token = e.target.value.trim();
+        localStorage.setItem("whereami_mly_token", state.token);
+      });
+      nickEl.addEventListener("input", (e) => {
+        state.nickname = e.target.value.trim() || "Explorer";
+        localStorage.setItem("whereami_nickname", state.nickname);
+        if (state.players[state.myPeerId]) {
+          state.players[state.myPeerId].name = state.nickname;
+          renderHostLobbyPlayers();
+        }
+      });
+
+      initLobbyCityMap();
+    });
+
+    function initLobbyCityMap() {
+      state.lobbyCityMap = L.map("lobby-city-map", { zoomControl: true, tap: true }).setView([state.cityCenter.lat, state.cityCenter.lng], 12);
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: "&copy; OSM" }).addTo(state.lobbyCityMap);
+      state.lobbyCityMarker = L.circle([state.cityCenter.lat, state.cityCenter.lng], {
+        radius: 3000, color: "#38bdf8", fillColor: "#38bdf8", fillOpacity: 0.18
+      }).addTo(state.lobbyCityMap);
+
+      state.lobbyCityMap.on("click", (e) => {
+        state.cityCenter = {
+          lat: e.latlng.lat,
+          lng: e.latlng.lng,
+          name: `Custom City (${e.latlng.lat.toFixed(2)}, ${e.latlng.lng.toFixed(2)})`
+        };
+        state.lobbyCityMarker.setLatLng([e.latlng.lat, e.latlng.lng]);
+        document.getElementById("selected-city-label").textContent = state.cityCenter.name;
+      });
+    }
+
+    function onScopeChange() {
+      state.scope = document.getElementById("select-scope").value;
+      const box = document.getElementById("city-picker-box");
+      box.classList.toggle("hidden", state.scope !== "city");
+      if (state.scope === "city") {
+        setTimeout(() => state.lobbyCityMap && state.lobbyCityMap.invalidateSize(), 120);
+      }
+    }
+
+    function switchTab(mode) {
+      state.mode = mode;
+      ["solo", "host", "join"].forEach((t) => document.getElementById(`tab-${t}`).classList.toggle("tab-active", t === mode));
+      document.getElementById("panel-settings").classList.toggle("hidden", mode === "join");
+      document.getElementById("panel-host-lobby").classList.toggle("hidden", mode !== "host");
+      document.getElementById("panel-join-lobby").classList.toggle("hidden", mode !== "join");
+
+      const launchBtn = document.getElementById("btn-launch");
+      if (mode === "solo") {
+        launchBtn.textContent = "Start Solo Game (5 Rounds)";
+        launchBtn.disabled = false;
+      } else if (mode === "host") {
+        launchBtn.textContent = "Waiting for at least 1 friend...";
+        launchBtn.disabled = true;
+        initHostRoom();
+      } else {
+        launchBtn.textContent = "Waiting for Host to Start...";
+        launchBtn.disabled = true;
+      }
+    }
+
+    // ==========================================
+    // 4. PEERJS MULTIPLAYER LOBBY & SYNC
+    // ==========================================
+    function generateRoomCode() {
+      const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+      return Array.from({ length: 6 }, () => chars[Math.floor(Math.random() * chars.length)]).join("");
+    }
+
+    function initHostRoom() {
+      if (state.peer && !state.peer.destroyed) return;
+      state.roomCode = generateRoomCode();
+      document.getElementById("host-room-code").textContent = state.roomCode;
+
+      state.peer = new Peer(`WHEREAMI-${state.roomCode}`, {
+        config: { iceServers: [{ urls: "stun:stun.l.google.com:19302" }, { urls: "stun:global.stun.twilio.com:3478" }] }
+      });
+
+      state.peer.on("open", (id) => {
+        state.myPeerId = id;
+        state.players = {
+          [id]: { id, name: state.nickname, score: 0, color: PLAYER_COLORS[0], readyForRound: false, lockedGuess: null }
+        };
+        renderHostLobbyPlayers();
+      });
+
+      state.peer.on("connection", (conn) => {
+        if (Object.keys(state.players).length >= 3) {
+          conn.close();
+          return;
+        }
+        state.connections.push(conn);
+        conn.on("data", (msg) => handlePeerMessage(msg, conn));
+        conn.on("close", () => {
+          state.connections = state.connections.filter((c) => c !== conn);
+          delete state.players[conn.peer];
+          renderHostLobbyPlayers();
+          broadcastRoster();
+        });
+      });
+    }
+
+    function renderHostLobbyPlayers() {
+      const list = Object.values(state.players);
+      const ul = document.getElementById("host-player-list");
+      ul.innerHTML = list.map((p, idx) =>
+        `<li class="flex items-center justify-between">
+          <span><span class="inline-block w-2.5 h-2.5 rounded-full mr-1.5" style="background:${p.color}"></span>${escapeHtml(p.name)} ${idx === 0 ? "(Host)" : ""}</span>
+          <span class="badge badge-success badge-xs">Ready</span>
+        </li>`
+      ).join("");
+
+      const statusBadge = document.getElementById("host-status-badge");
+      const launchBtn = document.getElementById("btn-launch");
+      if (list.length >= 2) {
+        statusBadge.textContent = `${list.length} Players Ready!`;
+        statusBadge.className = "text-xs font-bold text-success";
+        launchBtn.disabled = false;
+        launchBtn.textContent = `Start Match (${list.length} Players)`;
+      } else {
+        statusBadge.textContent = "Waiting for friends to join...";
+        statusBadge.className = "text-xs font-bold text-warning";
+        launchBtn.disabled = true;
+        launchBtn.textContent = "Waiting for at least 1 friend...";
+      }
+    }
+
+    function joinRoom() {
+      const code = document.getElementById("input-join-code").value.trim().toUpperCase();
+      if (!code) return showLobbyError("Enter the 6-character room code.");
+      document.getElementById("join-lobby-status").textContent = "Connecting to host room...";
+
+      state.peer = new Peer({
+        config: { iceServers: [{ urls: "stun:stun.l.google.com:19302" }, { urls: "stun:global.stun.twilio.com:3478" }] }
+      });
+
+      state.peer.on("open", (id) => {
+        state.myPeerId = id;
+        const conn = state.peer.connect(`WHEREAMI-${code}`, { reliable: true });
+        state.hostConn = conn;
+        state.roomCode = code;
+
+        conn.on("open", () => {
+          conn.send({ type: "HELLO", id, name: state.nickname });
+          document.getElementById("join-lobby-status").textContent =
+            "Connected! Waiting for the Host to configure and start the match...";
+        });
+        conn.on("data", (msg) => handlePeerMessage(msg, conn));
+        conn.on("close", () => {
+          showLobbyError("Host disconnected.");
+        });
+      });
+
+      state.peer.on("error", (err) => showLobbyError(`Connection error: ${err.type}`));
+    }
+
+    function broadcast(msg) {
+      state.connections.forEach((c) => c.open && c.send(msg));
+    }
+
+    function broadcastRoster() {
+      broadcast({ type: "ROSTER_UPDATE", players: state.players });
+    }
+
+    function sendToHost(msg) {
+      if (state.hostConn && state.hostConn.open) state.hostConn.send(msg);
+    }
+
+    function handlePeerMessage(msg, conn) {
+      if (msg.type === "HELLO") {
+        const idx = Object.keys(state.players).length;
+        state.players[msg.id] = {
+          id: msg.id,
+          name: msg.name || `Player ${idx + 1}`,
+          score: 0,
+          color: PLAYER_COLORS[idx % PLAYER_COLORS.length],
+          readyForRound: false,
+          lockedGuess: null
+        };
+        renderHostLobbyPlayers();
+        broadcastRoster();
+      } else if (msg.type === "ROSTER_UPDATE") {
+        state.players = msg.players;
+        const names = Object.values(state.players).map((p) => p.name).join(", ");
+        document.getElementById("join-lobby-status").textContent =
+          `In Lobby: ${names}. Waiting for Host to start...`;
+      } else if (msg.type === "SYNC_LOADING") {
+        document.getElementById("lobby-modal").classList.remove("modal-open");
+        showSyncOverlay("Finding Street Locations...", msg.text || "Host is scanning 360° street imagery. Please wait...");
+      } else if (msg.type === "START_GAME") {
+        state.token = state.token || msg.token;
+        state.difficulty = msg.difficulty;
+        state.scope = msg.scope;
+        state.roundsData = msg.roundsData;
+        state.players = msg.players;
+        state.currentRound = 1;
+        prepareRound(1);
+      } else if (msg.type === "VIEWER_READY") {
+        // Host tracks when each player's 360 image has finished loading
+        if (state.players[msg.id]) {
+          state.players[msg.id].readyForRound = true;
+          checkAllPlayersReadyForRound();
+        }
+      } else if (msg.type === "ALL_READY_BEGIN_TIMER") {
+        hideSyncOverlay();
+        beginActiveRoundTimer();
+      } else if (msg.type === "PLAYER_LOCKED_GUESS") {
+        if (state.players[msg.id]) {
+          state.players[msg.id].lockedGuess = msg.guess;
+        }
+        onPlayerGuessUpdated();
+      } else if (msg.type === "ROUND_COMPLETE") {
+        state.players = msg.players;
+        showRoundResultsModal();
+      } else if (msg.type === "ADVANCE_ROUND") {
+        document.getElementById("round-modal").classList.remove("modal-open");
+        state.currentRound = msg.round;
+        prepareRound(msg.round);
+      }
+    }
+
+    // ==========================================
+    // 5. FETCHING 5 MAPILLARY 360° ROUNDS
+    // ==========================================
+    async function fetchPanosAround(lat, lng, radiusDeg, token) {
+      const bbox = `${(lng - radiusDeg).toFixed(5)},${(lat - radiusDeg).toFixed(5)},${(lng + radiusDeg).toFixed(5)},${(lat + radiusDeg).toFixed(5)}`;
+      const url = `https://graph.mapillary.com/images?access_token=${encodeURIComponent(token)}&fields=id,geometry,is_pano&bbox=${bbox}&is_pano=true&limit=100`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`Mapillary API error (${res.status}). Check your token.`);
+      const data = await res.json();
+      return (data.data || []).map((item) => ({
+        id: item.id,
+        lng: item.geometry.coordinates[0],
+        lat: item.geometry.coordinates[1]
+      }));
+    }
+
+    async function buildFiveRounds() {
+      const rounds = [];
+      if (state.scope === "city") {
+        const panos = await fetchPanosAround(state.cityCenter.lat, state.cityCenter.lng, 0.025, state.token);
+        if (panos.length < 5) {
+          throw new Error(`Only ${panos.length} 360° panoramas found in that area. Pick a larger city.`);
+        }
+        const shuffled = [...panos].sort(() => Math.random() - 0.5);
+        for (let i = 0; i < 5; i++) {
+          rounds.push({ ...shuffled[i], label: state.cityCenter.name });
+        }
+      } else {
+        // World Tour: pick 5 distinct cities and fetch 1 verified 360° pano from each
+        const hubs = [...WORLD_HUBS].sort(() => Math.random() - 0.5);
+        for (const hub of hubs) {
+          if (rounds.length >= 5) break;
+          try {
+            const panos = await fetchPanosAround(hub.lat, hub.lng, 0.015, state.token);
+            if (panos.length > 0) {
+              const pick = panos[Math.floor(Math.random() * panos.length)];
+              rounds.push({ ...pick, label: hub.name });
+            }
+          } catch (_) {}
+        }
+        if (rounds.length < 5) {
+          throw new Error("Could not load 5 global street locations. Check your Mapillary token or connection.");
+        }
+      }
+      return rounds;
+    }
+
+    async function initiateGame() {
+      hideLobbyError();
+      if (!state.token || !state.token.startsWith("MLY|")) {
+        return showLobbyError("Please paste a valid Mapillary Client Token starting with MLY|");
+      }
+
+      state.scope = document.getElementById("select-scope").value;
+      state.difficulty = document.getElementById("select-difficulty").value;
+
+      document.getElementById("lobby-modal").classList.remove("modal-open");
+      showSyncOverlay("Scanning World Street Imagery...", "Loading 5 mystery locations. Please wait...");
+      if (state.mode === "host") {
+        broadcast({ type: "SYNC_LOADING", text: "Host is generating 5 mystery locations. Please wait..." });
+      }
+
+      try {
+        const rounds = await buildFiveRounds();
+        state.roundsData = rounds;
+        state.currentRound = 1;
+
+        if (state.mode === "solo") {
+          state.myPeerId = "solo";
+          state.players = {
+            solo: { id: "solo", name: state.nickname, score: 0, color: PLAYER_COLORS[0], readyForRound: false, lockedGuess: null }
+          };
+          prepareRound(1);
+        } else if (state.mode === "host") {
+          Object.values(state.players).forEach((p) => {
+            p.score = 0;
+            p.readyForRound = false;
+            p.lockedGuess = null;
+          });
+          broadcast({
+            type: "START_GAME",
+            token: state.token,
+            difficulty: state.difficulty,
+            scope: state.scope,
+            roundsData: rounds,
+            players: state.players
+          });
+          prepareRound(1);
+        }
+      } catch (err) {
+        hideSyncOverlay();
+        document.getElementById("lobby-modal").classList.add("modal-open");
+        showLobbyError(err.message);
+      }
+    }
+
+    // ==========================================
+    // 6. ROUND LIFECYCLE & SYNCHRONIZATION
+    // ==========================================
+    function prepareRound(roundNum) {
+      const cfg = DIFFICULTY_CFG[state.difficulty];
+      const roundTarget = state.roundsData[roundNum - 1];
+
+      state.hasLockedThisRound = false;
+      state.hintUsedThisRound = false;
+      state.hurryTriggered = false;
+      state.guessLatLng = null;
+
+      Object.values(state.players).forEach((p) => {
+        p.readyForRound = false;
+        p.lockedGuess = null;
+      });
+
+      // Setup HUD
+      document.getElementById("hud-top").classList.remove("hidden");
+      document.getElementById("bottom-left-tools").classList.remove("hidden");
+      document.getElementById("bottom-left-tools").classList.add("flex");
+      document.getElementById("guess-map-card").classList.remove("hidden");
+
+      document.getElementById("hud-round").textContent = `R ${roundNum}/${state.totalRounds}`;
+      document.getElementById("hud-diff-badge").textContent = cfg.label;
+      document.getElementById("hud-score").textContent = state.players[state.myPeerId]?.score || 0;
+
+      const hintBtn = document.getElementById("btn-region-hint");
+      hintBtn.classList.toggle("hidden", !cfg.allowHint);
+      hintBtn.disabled = false;
+
+      const lockBtn = document.getElementById("btn-lock-guess");
+      lockBtn.disabled = true;
+      lockBtn.textContent = "Place Pin on Map First";
+
+      renderMultiplayerStatusBox();
+      initGuessMap();
+
+      showSyncOverlay(
+        `Loading Round ${roundNum} of ${state.totalRounds}...`,
+        Object.keys(state.players).length > 1
+          ? "Waiting for all players' 360° street views to load..."
+          : "Loading 360° street panorama..."
+      );
+
+      loadMapillaryPanorama(roundTarget.id, cfg.allowMove, () => {
+        if (state.mode === "solo") {
+          hideSyncOverlay();
+          beginActiveRoundTimer();
+        } else if (state.mode === "host") {
+          state.players[state.myPeerId].readyForRound = true;
+          checkAllPlayersReadyForRound();
+        } else {
+          sendToHost({ type: "VIEWER_READY", id: state.myPeerId });
+        }
+      });
+    }
+
+    function checkAllPlayersReadyForRound() {
+      const allReady = Object.values(state.players).every((p) => p.readyForRound);
+      if (allReady) {
+        broadcast({ type: "ALL_READY_BEGIN_TIMER" });
+        hideSyncOverlay();
+        beginActiveRoundTimer();
+      }
+    }
+
+    function loadMapillaryPanorama(imageId, allowMove, onLoaded) {
+      const container = document.getElementById("mly-viewer");
+      container.innerHTML = "";
+      state.viewer = new mapillary.Viewer({
+        accessToken: state.token,
+        container: "mly-viewer",
+        imageId,
+        component: {
+          cover: false,
+          direction: allowMove,
+          sequence: allowMove
+        }
+      });
+
+      let fired = false;
+      const done = () => {
+        if (fired) return;
+        fired = true;
+        onLoaded && onLoaded();
+      };
+      state.viewer.on("image", done);
+      setTimeout(done, 3500); // Safety fallback so a slow network never deadlocks the room
+    }
+
+    function returnToSpawn() {
+      const roundTarget = state.roundsData[state.currentRound - 1];
+      if (state.viewer && roundTarget) {
+        state.viewer.moveTo(roundTarget.id);
+      }
+    }
+
+    function beginActiveRoundTimer() {
+      const cfg = DIFFICULTY_CFG[state.difficulty];
+      setBanner(
+        cfg.allowMove
+          ? "Walk the streets, read signs, and pin your exact location on the map!"
+          : "NO-MOVE MODE: Pan 360° and read visible clues, then pin your location!",
+        "ROUND " + state.currentRound
+      );
+
+      clearInterval(state.timerInterval);
+      state.timeLeft = cfg.seconds;
+      document.getElementById("hud-timer").textContent = formatTime(state.timeLeft);
+
+      state.timerInterval = setInterval(() => {
+        state.timeLeft = Math.max(0, state.timeLeft - 1);
+        document.getElementById("hud-timer").textContent = formatTime(state.timeLeft);
+
+        if (state.timeLeft === 0) {
+          clearInterval(state.timerInterval);
+          handleRoundTimeout();
+        }
+      }, 1000);
+    }
+
+    // ==========================================
+    // 7. GUESS MAP & MULTIPLAYER GUESS SYNC
+    // ==========================================
+    function initGuessMap() {
+      if (state.guessMap) state.guessMap.remove();
+      state.guessMarker = null;
+
+      const startCenter = state.scope === "city" ? [state.cityCenter.lat, state.cityCenter.lng] : [25, 10];
+      const startZoom = state.scope === "city" ? 12 : 2;
+
+      state.guessMap = L.map("guess-map", { zoomControl: true, tap: true }).setView(startCenter, startZoom);
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: "&copy; OSM" }).addTo(state.guessMap);
+
+      state.guessMap.on("click", (e) => {
+        if (state.hasLockedThisRound) return;
+        state.guessLatLng = { lat: e.latlng.lat, lng: e.latlng.lng };
+        if (!state.guessMarker) {
+          state.guessMarker = L.marker([e.latlng.lat, e.latlng.lng]).addTo(state.guessMap);
+        } else {
+          state.guessMarker.setLatLng([e.latlng.lat, e.latlng.lng]);
+        }
+        const btn = document.getElementById("btn-lock-guess");
+        btn.disabled = false;
+        btn.textContent = "Lock In Guess";
+      });
+    }
+
+    function lockPlayerGuess() {
+      if (!state.guessLatLng || state.hasLockedThisRound) return;
+      state.hasLockedThisRound = true;
+
+      const btn = document.getElementById("btn-lock-guess");
+      btn.disabled = true;
+      btn.textContent = "Guess Locked!";
+
+      if (state.mode === "solo") {
+        state.players.solo.lockedGuess = state.guessLatLng;
+        finalizeRoundScoring();
+      } else if (state.mode === "host") {
+        state.players[state.myPeerId].lockedGuess = state.guessLatLng;
+        broadcast({ type: "PLAYER_LOCKED_GUESS", id: state.myPeerId, guess: state.guessLatLng });
+        onPlayerGuessUpdated();
+      } else {
+        sendToHost({ type: "PLAYER_LOCKED_GUESS", id: state.myPeerId, guess: state.guessLatLng });
+        setBanner("Guess locked! Waiting for the other players to finish...", "WAITING");
+      }
+    }
+
+    function onPlayerGuessUpdated() {
+      renderMultiplayerStatusBox();
+      const list = Object.values(state.players);
+      const lockedCount = list.filter((p) => p.lockedGuess !== null).length;
+
+      if (lockedCount === list.length) {
+        clearInterval(state.timerInterval);
+        if (state.mode === "host") finalizeRoundScoring();
+      } else {
+        const waitingNames = list.filter((p) => p.lockedGuess === null).map((p) => p.name).join(", ");
+        setBanner(`Waiting for ${waitingNames} to lock their pin...`, "WAITING");
+
+        // Trigger a 15-second hurry-up timer once the first player locks in
+        if (!state.hurryTriggered && state.timeLeft > 15) {
+          state.hurryTriggered = true;
+          state.timeLeft = 15;
+          document.getElementById("hud-timer").textContent = formatTime(state.timeLeft);
+        }
+      }
+    }
+
+    function handleRoundTimeout() {
+      if (!state.hasLockedThisRound) {
+        state.hasLockedThisRound = true;
+        const fallbackGuess = state.guessLatLng || null;
+        if (state.mode === "solo") {
+          state.players.solo.lockedGuess = fallbackGuess;
+          finalizeRoundScoring();
+        } else if (state.mode === "host") {
+          state.players[state.myPeerId].lockedGuess = fallbackGuess;
+          finalizeRoundScoring();
+        } else {
+          sendToHost({ type: "PLAYER_LOCKED_GUESS", id: state.myPeerId, guess: fallbackGuess });
+        }
+      } else if (state.mode === "host") {
+        finalizeRoundScoring();
+      }
+    }
+
+    function finalizeRoundScoring() {
+      clearInterval(state.timerInterval);
+      const target = state.roundsData[state.currentRound - 1];
+      const maxScaleMeters = state.scope === "city" ? 4000 : 2000000;
+
+      Object.values(state.players).forEach((p) => {
+        if (!p.lockedGuess) {
+          p.lastDist = null;
+          p.lastPoints = 0;
+        } else {
+          const dist = Math.round(haversineMeters(p.lockedGuess, target));
+          p.lastDist = dist;
+          let pts = dist <= 25 ? 5000 : Math.round(5000 * Math.exp((-5 * dist) / maxScaleMeters));
+          if (p.id === state.myPeerId && state.hintUsedThisRound) {
+            pts = Math.max(0, pts - 500);
+          }
+          p.lastPoints = pts;
+          p.score += pts;
+        }
+      });
+
+      if (state.mode === "host") {
+        broadcast({ type: "ROUND_COMPLETE", players: state.players });
+      }
+      showRoundResultsModal();
+    }
+
+    function showRoundResultsModal() {
+      const target = state.roundsData[state.currentRound - 1];
+      const isFinal = state.currentRound >= state.totalRounds;
+
+      document.getElementById("round-modal-title").textContent = isFinal
+        ? "Final Expedition Results"
+        : `Round ${state.currentRound} of ${state.totalRounds} Results`;
+      document.getElementById("round-location-name").textContent = target.label;
+
+      const nextBtn = document.getElementById("btn-next-round");
+      if (state.mode === "join" && !isFinal) {
+        nextBtn.textContent = "Waiting for Host to Start Next Round...";
+        nextBtn.disabled = true;
+      } else {
+        nextBtn.textContent = isFinal ? "Back to Lobby" : `Start Round ${state.currentRound + 1} →`;
+        nextBtn.disabled = false;
+      }
+
+      document.getElementById("round-modal").classList.add("modal-open");
+
+      // Render standings
+      const sorted = Object.values(state.players).sort((a, b) => b.score - a.score);
+      document.getElementById("round-standings").innerHTML = sorted.map((p) => `
+        <div class="flex items-center justify-between bg-base-200 px-3 py-2 rounded-xl border border-base-300">
+          <div class="flex items-center gap-2">
+            <span class="w-3 h-3 rounded-full inline-block" style="background:${p.color}"></span>
+            <span class="font-bold">${escapeHtml(p.name)}</span>
+            <span class="text-xs opacity-70">(${p.lastDist !== null ? formatDistance(p.lastDist) : "No pin"})</span>
+          </div>
+          <div class="text-right font-mono">
+            <span class="text-xs text-info">+${p.lastPoints}</span>
+            <span class="font-black text-success ml-2">${p.score} pts</span>
+          </div>
+        </div>
+      `).join("");
+
+      // Render result map
+      setTimeout(() => {
+        if (state.resultMap) state.resultMap.remove();
+        state.resultMap = L.map("result-map", { zoomControl: true }).setView([target.lat, target.lng], 5);
+        L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: "&copy; OSM" }).addTo(state.resultMap);
+
+        const bounds = [[target.lat, target.lng]];
+        L.circleMarker([target.lat, target.lng], {
+          radius: 9, color: "#fff", weight: 2, fillColor: "#22c55e", fillOpacity: 1
+        }).addTo(state.resultMap).bindTooltip(`Actual: ${target.label}`, { permanent: true });
+
+        sorted.forEach((p) => {
+          if (p.lockedGuess) {
+            bounds.push([p.lockedGuess.lat, p.lockedGuess.lng]);
+            L.circleMarker([p.lockedGuess.lat, p.lockedGuess.lng], {
+              radius: 7, color: "#fff", weight: 2, fillColor: p.color, fillOpacity: 1
+            }).addTo(state.resultMap).bindTooltip(p.name);
+            L.polyline([[p.lockedGuess.lat, p.lockedGuess.lng], [target.lat, target.lng]], {
+              color: p.color, weight: 2.5, dashArray: "6,6"
+            }).addTo(state.resultMap);
+          }
+        });
+
+        if (bounds.length > 1) {
+          state.resultMap.fitBounds(bounds, { padding: [35, 35], maxZoom: 14 });
+        } else {
+          state.resultMap.setView([target.lat, target.lng], 13);
+        }
+      }, 120);
+    }
+
+    function handleNextRoundClick() {
+      if (state.currentRound >= state.totalRounds) {
+        resetToLobby();
+        return;
+      }
+      document.getElementById("round-modal").classList.remove("modal-open");
+      state.currentRound += 1;
+      if (state.mode === "host") {
+        broadcast({ type: "ADVANCE_ROUND", round: state.currentRound });
+      }
+      prepareRound(state.currentRound);
+    }
+
+    // ==========================================
+    // 8. HELPERS & UI TOGGLES
+    // ==========================================
+    function revealRegionHint() {
+      if (state.hintUsedThisRound) return;
+      state.hintUsedThisRound = true;
+      document.getElementById("btn-region-hint").disabled = true;
+      const target = state.roundsData[state.currentRound - 1];
+      const country = target.label.includes(",") ? target.label.split(",").pop().trim() : target.label;
+      setBanner(`REGION HINT: You are in ${country}.`, "HINT");
+    }
+
+    function renderMultiplayerStatusBox() {
+      const list = Object.values(state.players);
+      const box = document.getElementById("multiplayer-live-pill");
+      if (list.length <= 1) {
+        box.classList.add("hidden");
+        return;
+      }
+      box.classList.remove("hidden");
+      document.getElementById("multiplayer-live-list").innerHTML = list.map((p) => `
+        <div class="flex items-center justify-between gap-2">
+          <span class="truncate">${escapeHtml(p.name)}</span>
+          <span class="${p.lockedGuess ? "text-success font-bold" : "text-warning"}">
+            ${p.lockedGuess ? "Locked" : "Searching..."}
+          </span>
+        </div>
+      `).join("");
+    }
+
+    function showSyncOverlay(title, subtitle) {
+      document.getElementById("sync-title").textContent = title;
+      document.getElementById("sync-subtitle").textContent = subtitle;
+      document.getElementById("sync-overlay").classList.remove("hidden");
+      document.getElementById("sync-overlay").classList.add("flex");
+    }
+
+    function hideSyncOverlay() {
+      document.getElementById("sync-overlay").classList.add("hidden");
+      document.getElementById("sync-overlay").classList.remove("flex");
+    }
+
+    function setBanner(text, tag = "CLUE") {
+      document.getElementById("status-tag").textContent = tag;
+      document.getElementById("status-text").textContent = text;
+    }
+
+    function toggleMapExpand() {
+      state.mapExpanded = !state.mapExpanded;
+      document.getElementById("guess-map-card").classList.toggle("expanded", state.mapExpanded);
+      document.getElementById("btn-expand-map").textContent = state.mapExpanded ? "Shrink" : "Expand";
+      setTimeout(() => state.guessMap && state.guessMap.invalidateSize(), 240);
+    }
+
+    function toggleMapCollapse() {
+      state.mapHidden = !state.mapHidden;
+      document.getElementById("guess-map-card").classList.toggle("hidden", state.mapHidden);
+      document.getElementById("btn-reopen-map").classList.toggle("hidden", !state.mapHidden);
+      if (!state.mapHidden) setTimeout(() => state.guessMap && state.guessMap.invalidateSize(), 120);
+    }
+
+    function toggleHudVisibility() {
+      state.hudHidden = !state.hudHidden;
+      document.body.classList.toggle("hud-hidden", state.hudHidden);
+      document.getElementById("btn-hide-hud").textContent = state.hudHidden ? "Show" : "Eye";
+    }
+
+    function haversineMeters(a, b) {
+      const R = 6371000;
+      const dLat = ((b.lat - a.lat) * Math.PI) / 180;
+      const dLng = ((b.lng - a.lng) * Math.PI) / 180;
+      const h = Math.sin(dLat / 2) ** 2 + Math.cos((a.lat * Math.PI) / 180) * Math.cos((b.lat * Math.PI) / 180) * Math.sin(dLng / 2) ** 2;
+      return 2 * R * Math.asin(Math.sqrt(h));
+    }
+
+    function formatDistance(m) {
+      return m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${m} m`;
+    }
+
+    function formatTime(sec) {
+      return `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
+    }
+
+    function escapeHtml(str) {
+      return str.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function copyRoomCode() { navigator.clipboard?.writeText(state.roomCode); }
+    function showLobbyError(msg) { document.getElementById("lobby-error-text").textContent = msg; document.getElementById("lobby-error").classList.remove("hidden"); }
+    function hideLobbyError() { document.getElementById("lobby-error").classList.add("hidden"); }
+    function resetToLobby() { clearInterval(state.timerInterval); location.reload(); }
+  </script>
+</body>
+</html>
